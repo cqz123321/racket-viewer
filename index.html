@@ -48,9 +48,9 @@
   .seg button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
   canvas { display: block; width: 100%; }
   #cMap { aspect-ratio: 1 / 1; background: var(--view); border-radius: 8px; touch-action: none; }
-  #cOri { aspect-ratio: 16 / 9; background: var(--view); border-radius: 8px; }
+  #cOri { aspect-ratio: 16 / 9; background: var(--view); border-radius: 8px; touch-action: none; cursor: grab; }
   #cImu { aspect-ratio: 4 / 1; background: var(--view); border-radius: 8px; margin-top: 6px; }
-  #cSwing { aspect-ratio: 5 / 2; background: var(--view); border-radius: 8px; margin-top: 10px; }
+  #cSwing { aspect-ratio: 5 / 2; background: var(--view); border-radius: 8px; margin-top: 10px; touch-action: none; }
   @media (max-width: 700px) { #cSwing { aspect-ratio: 4 / 5; } }
   #swInfo { white-space: normal; }
   #cBurst { aspect-ratio: 5 / 2; background: var(--view); border-radius: 8px; touch-action: none; cursor: pointer; }
@@ -804,13 +804,36 @@ function ingestAtt(ev) {
 }
 $('bAim').onclick = aim; $('bSwap').onclick = () => { normal = -normal; }; $('bTrail').onclick = () => { sw.last = null; live.length = 0; };
 
-const AZ = -25 * Math.PI / 180, EL = 15 * Math.PI / 180;
-function proj(p) { const x = Math.cos(AZ) * p[0] - Math.sin(AZ) * p[1], y = Math.sin(AZ) * p[0] + Math.cos(AZ) * p[1];
-  return [x, Math.sin(EL) * y + Math.cos(EL) * p[2]]; }
+// cameras of the two 3D views: turn by dragging (mouse or one finger), zoom with the wheel or two fingers, double-click resets
+const CAM0 = { az: -25, el: 15, zoom: 1 }, camLive = { ...CAM0 }, camSwing = { ...CAM0 };
+function proj(p, cam) { cam = cam || camLive; const A = cam.az * Math.PI / 180, E = cam.el * Math.PI / 180;
+  const x = Math.cos(A) * p[0] - Math.sin(A) * p[1], y = Math.sin(A) * p[0] + Math.cos(A) * p[1];
+  return [x, Math.sin(E) * y + Math.cos(E) * p[2]]; }
+function orbit(cv, cam, redraw, inside) {
+  const pts = new Map(); let pinch = null;
+  const two = () => { const [a, b] = [...pts.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+  cv.addEventListener('pointerdown', e => {
+    if (inside && !inside(e)) return;
+    cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); cv.style.cursor = 'grabbing';
+    if (pts.size === 2) pinch = [two(), cam.zoom];
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId)) { if (inside) cv.style.cursor = inside(e) ? 'grab' : 'default'; return; }
+    const [px, py] = pts.get(e.pointerId), dx = e.clientX - px, dy = e.clientY - py; pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 1) { cam.az -= dx * 0.5; cam.el = Math.max(-89, Math.min(89, cam.el + dy * 0.5)); }
+    else if (pts.size === 2 && pinch) cam.zoom = Math.max(0.3, Math.min(6, pinch[1] * two() / Math.max(1, pinch[0])));
+    redraw();
+  });
+  const up = e => { pts.delete(e.pointerId); pinch = null; cv.style.cursor = inside ? 'default' : 'grab'; };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  cv.addEventListener('wheel', e => { if (inside && !inside(e)) return; e.preventDefault();
+    cam.zoom = Math.max(0.3, Math.min(6, cam.zoom * Math.exp(-e.deltaY * 0.0015))); redraw(); }, { passive: false });
+  cv.addEventListener('dblclick', e => { if (inside && !inside(e)) return; Object.assign(cam, CAM0); redraw(); });
+}
 function drawOri() {
   const cv = $('cOri'); fitCanvas(cv);
-  const g = cv.getContext('2d'), W = cv.width, H = cv.height, d = DPR(), sc = H / 1.3, cx = W / 2, cy = H * 0.58;
-  const P = p => { const [x, y] = proj([p[0] - PIV[0], p[1] - PIV[1], p[2] - PIV[2]]); return [cx + x * sc, cy - y * sc]; };
+  const g = cv.getContext('2d'), W = cv.width, H = cv.height, d = DPR(), sc = H / 1.3 * camLive.zoom, cx = W / 2, cy = H * 0.58;
+  const P = p => { const [x, y] = proj([p[0] - PIV[0], p[1] - PIV[1], p[2] - PIV[2]], camLive); return [cx + x * sc, cy - y * sc]; };
   const FZ = PIV[2] - 0.45;
   g.fillStyle = '#fbfbfc'; g.fillRect(0, 0, W, H);
   g.strokeStyle = '#e3e6eb'; g.lineWidth = d; g.beginPath();
@@ -838,7 +861,7 @@ function drawOri() {
   }
   const up = mtv(qrot(q), [0, 0, 1]);
   const tilt = Math.acos(Math.max(-1, Math.min(1, up[0]))) * 180 / Math.PI, faceUp = Math.asin(Math.max(-1, Math.min(1, up[2] * normal))) * 180 / Math.PI;
-  $('oriInfo').textContent = `tilt ${tilt.toFixed(1)} deg, face up ${faceUp.toFixed(1)} deg` + (sw.last ? ` | swing ${sw.count}: peak ${sw.lastPeak.toFixed(0)} dps` : '');
+  $('oriInfo').textContent = `tilt ${tilt.toFixed(1)} deg, face up ${faceUp.toFixed(1)} deg` + (sw.last ? ` | swing ${sw.count}: peak ${sw.lastPeak.toFixed(0)} dps` : '') + ' | drag to turn, wheel / pinch zoom, double-click resets';
 }
 function drawImu() {
   const cv = $('cImu'); fitCanvas(cv);
@@ -1082,6 +1105,7 @@ function swingOf(b) {
   S.peakG = Math.max(...S.g); S.peakV = Math.max(...S.v);
   return S;
 }
+let swPB = null;
 let swT = 0, swPlayId = null, swLast = 0, swPaused = false;               // swing cursor (ms from the hit) and playback
 function swingAt(S, t) {                                 // attitude at time t: blend the two nearest samples
   const n = S.t.length; if (t <= S.t[0]) return { q: S.q[0], yaw: S.yaw[0] }; if (t >= S.t[n - 1]) return { q: S.q[n - 1], yaw: S.yaw[n - 1] };
@@ -1140,10 +1164,14 @@ function drawSwing() {
   // path box (left, or top on a phone) and plot box (right, or bottom)
   const PB = narrow ? { x: 0, y: 0, w: W, h: H * 0.42 } : { x: 0, y: 0, w: Math.min(W * 0.4, H * 1.3), h: H };
   const QB = narrow ? { x: 0, y: H * 0.42, w: W, h: H * 0.58 } : { x: PB.w, y: 0, w: W - PB.w, h: H };
+  swPB = { x: PB.x / d, y: PB.y / d, w: PB.w / d, h: PB.h / d };
   // ---- the swing path seen from the side, racket at the hit
   if (S) {
-    const sc = PB.h / 1.25, cx = PB.x + PB.w / 2, cy = PB.y + PB.h * 0.58;
-    const P = p => { const [x, y] = proj([p[0] - PIV[0], p[1] - PIV[1], p[2] - PIV[2]]); return [cx + x * sc, cy - y * sc]; };
+    // centred on the middle of the swing path (not the elbow), so turning the view keeps the swing in sight
+    const C3 = [0, 1, 2].map(i => (Math.min(...S.p.map(p => p[i])) + Math.max(...S.p.map(p => p[i]))) / 2);
+    const span = Math.max(0.25, ...[0, 1, 2].map(i => Math.max(...S.p.map(p => p[i])) - Math.min(...S.p.map(p => p[i]))));
+    const sc = Math.min(PB.w, PB.h) / (span + 0.4) * camSwing.zoom, cx = PB.x + PB.w / 2, cy = PB.y + PB.h * 0.55;
+    const P = p => { const [x, y] = proj([p[0] - C3[0], p[1] - C3[1], p[2] - C3[2]], camSwing); return [cx + x * sc, cy - y * sc]; };
     g.save(); g.beginPath(); g.rect(PB.x, PB.y, PB.w, PB.h); g.clip();
     g.fillStyle = '#9ca3af'; { const [x, y] = P(PIV); g.beginPath(); g.arc(x, y, 3 * d, 0, 7); g.fill(); }
     const vmax = Math.max(1, S.peakV);
@@ -1165,7 +1193,7 @@ function drawSwing() {
     ln([hand.map((h, i) => h + dR([-0.05, 0, 0])[i]), hand.map((h, i) => h + dR([0.07, 0, 0])[i])], '#92400e', 5);
     const [hx, hy] = P(headAt(qh, yh)); g.fillStyle = Math.abs(swT) < 4 ? '#fde725' : '#ffffff'; g.strokeStyle = '#1d2330'; g.lineWidth = 1.5 * d; g.beginPath(); g.arc(hx, hy, 5 * d, 0, 7); g.fill(); g.stroke();
     g.fillStyle = '#1d2330'; g.font = `600 ${11 * d}px system-ui`; g.textAlign = 'left'; g.fillText(`Swing  ${swT >= 0 ? '+' : ''}${swT.toFixed(0)} ms` + (Math.abs(swT) < 4 ? '  HIT' : ''), 8 * d, PB.y + 16 * d);
-    g.font = `${10.5 * d}px system-ui`; g.fillStyle = '#6b7280'; g.fillText('colour = head speed, ring = where the ball was hit', 8 * d, PB.y + 30 * d);
+    g.font = `${10.5 * d}px system-ui`; g.fillStyle = '#6b7280'; g.fillText('drag: turn · wheel / pinch: zoom · double-click: reset', 8 * d, PB.y + 30 * d);
     g.restore();
   } else {
     g.fillStyle = '#9ca3af'; g.font = `${11.5 * d}px system-ui`; g.textAlign = 'left';
@@ -1283,6 +1311,9 @@ function loop(now) {
   drawOri(); drawImu();
 }
 window.addEventListener('resize', () => { if (curB) { drawBurst(); drawSwing(); } });
+orbit($('cOri'), camLive, () => {});                    // the live view redraws every frame anyway
+orbit($('cSwing'), camSwing, () => drawSwing(), e => { if (!swPB) return false; const r = $('cSwing').getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  return x >= swPB.x && x <= swPB.x + swPB.w && y >= swPB.y && y <= swPB.y + swPB.h; });
 drawMap(); drawBurst(); drawSwing(); requestAnimationFrame(loop);
 </script>
 </body>
