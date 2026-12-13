@@ -164,7 +164,7 @@
           <div class="info" id="frInfo">Click the curve, drag the slider or press Play to step through the frames.</div>
           <canvas id="cSwing"></canvas>
           <div class="slider">
-            <button class="small" id="bSwPlay" disabled>&#9654; Swing</button>
+            <button class="small" id="bSwPlay" disabled title="Play the swing; at the hit it slows down and steps through every burst frame">&#9654; Swing + hit</button>
             <input type="range" id="rSw" min="0" max="1000" value="0" disabled>
             <select id="sSwSpeed" class="small" style="font:inherit;font-size:12.5px;padding:3px 4px;border:1px solid var(--line);border-radius:6px;background:#fff">
               <option value="1">1x</option><option value="0.5">1/2</option><option value="0.25" selected>1/4</option><option value="0.1">1/10</option></select>
@@ -232,6 +232,9 @@
 
     <details>
       <summary>Racket</summary>
+      <div class="row"><label>Burst swing: before the hit (ms)</label><input type="number" id="nSwB" min="100" max="2000" step="50"></div>
+      <div class="row"><label>Burst swing: after the hit (ms)</label><input type="number" id="nSwA" min="0" max="1000" step="50"></div>
+      <div class="small">The swing shown with each burst also stops at the previous and next hit, so bouncing the ball does not mix two hits.</div>
       <div class="row"><label>Swing above (dps)</label><input type="number" id="nSwing" min="50" max="2000" step="50"></div>
       <div class="row"><label>Raw IMU samples</label><select id="sRaw" style="width:150px">
         <option value="2">USB yes, Bluetooth no</option><option value="1">always (833/s)</option><option value="0">never</option></select></div>
@@ -261,8 +264,8 @@ const $ = id => document.getElementById(id);
 // ===================================================================== settings (kept in the browser)
 const DEF = { v: 5, skin: 'goldfinger256c', cmap: 'grey-red', vmax: 300, auto: true, borders: true, mirror: false, rr: false, rc: false,
   flip: false, vflip: false, trans: false, trig: 600, end: 300, pre: 5, post: 3, maxf: 0, bon: true, two: false,
-  word: 'W3', swing: 400, noise: 20, touch: 250, name: 'RACKET', events: true, deadband: 2, live: 30, raw: 2 };
-const S = Object.assign({}, DEF);
+  word: 'W3', swing: 400, noise: 20, touch: 250, swBefore: 800, swAfter: 300, name: 'RACKET', events: true, deadband: 2, live: 30, raw: 2 };
+const S = Object.assign({}, DEF), SET = S;              // SET: the settings, for functions that use S for a swing
 try { Object.assign(S, JSON.parse(localStorage.getItem('racketWeb3') || '{}')); } catch (e) {}
 if (!(S.v >= 5)) { S.v = 5; S.cmap = 'grey-red'; }        // light colours: a skin at rest is light grey
 const saveS = () => { try { localStorage.setItem('racketWeb3', JSON.stringify(S)); } catch (e) {} };
@@ -781,7 +784,7 @@ function attSample(qq, g, a, dt) {
   else { sw.pts.push(p); sw.peak = Math.max(sw.peak, speed); sw.quiet = speed < thr * 0.35 ? sw.quiet + 1 : 0;
     if (sw.quiet > quietMax || sw.pts.length > 600) { sw.on = false; sw.last = sw.pts; sw.lastPeak = sw.peak; sw.count++; } }
 }
-const attHist = [];                                      // ~10 s of board attitude samples, for the swing of each burst
+const attHist = [];                                      // ~60 s of board attitude samples, for the swing of each burst
 function ingestAtt(ev) {
   const n = ev.q.length; if (!n) return;
   const span = ((ev.t_us - ev.t0_us) >>> 0) / 1e6;
@@ -792,7 +795,7 @@ function ingestAtt(ev) {
   for (let i = 0; i < n; i++) {
     attSample(ev.q[i], ev.gyr[i], ev.acc[i], dt);
     if (q) { attHist.push({ t: (ev.t_us - Math.round((n - 1 - i) * dtUs)) >>> 0, q: q.slice(), yaw, g: norm(gyrNow), a: norm(accNow), gyr: gyrNow, acc: accNow });
-      if (attHist.length > 1200) attHist.splice(0, attHist.length - 1000); }
+      if (attHist.length > 7000) attHist.splice(0, attHist.length - 6000); }
     accS.push(accNow); gyrS.push(gyrNow); if (accS.length > STRIP) { accS.shift(); gyrS.shift(); }
   }
   imuCnt += n * Math.max(1, ev.every);
@@ -918,6 +921,9 @@ function addBurst(b) {
   b.cell = b.own.map(f => { let m = 0; for (let i = 0; i < 256; i++) m = Math.max(m, f.frame[i] - b.base[i]); return m; });
   b.peakCell = Math.max(50, ...b.cell);
   b.when = new Date(); b.swing = swingOf(b); bursts.push(b);
+  bursts.forEach(o => { if (o !== b && o.swing && o.swing.hi > ((b.trig_t_us - o.trig_t_us) | 0) / 1000 && b.trig_t_us !== o.trig_t_us) o.swing = swingOf(o) || o.swing; });
+  setTimeout(() => { const s2 = swingOf(b); if (s2 && (!b.swing || s2.t.length > b.swing.t.length)) { b.swing = s2;
+    if (curB === b && !swPlayId) { ['bSwPlay', 'rSw'].forEach(id => $(id).disabled = false); setSwT(swT); } } }, SET.swAfter + 500);
   const dur = b.own.length > 1 ? b.own[b.own.length - 1].t_ms - b.own[0].t_ms : 0, rate = dur > 0 ? (b.own.length - 1) / dur * 1000 : 0;
   const ul = $('burstlist'); if (ul.querySelector('.empty')) ul.innerHTML = '';
   const li = document.createElement('li');
@@ -938,9 +944,10 @@ function pick(b) {
   selectFrame(mi);
   setSwT(0);
 }
-function selectFrame(k) {
+function selectFrame(k, fromSwing) {
   if (!curB) return;
-  k = Math.max(0, Math.min(curB.own.length - 1, k)); curB.sel = k; $('rFrame').value = k; drawBurst(); drawSwing();
+  k = Math.max(0, Math.min(curB.own.length - 1, k)); curB.sel = k; $('rFrame').value = k; drawBurst();
+  if (!fromSwing && curB.swing && typeof setSwT === 'function') setSwT(curB.own[k].t_ms); else drawSwing();
 }
 function drawBurst() {
   const cv = $('cBurst'); fitCanvas(cv);
@@ -1007,7 +1014,7 @@ $('bPrev').onclick = () => { stopPlay(); curB && selectFrame(curB.sel - 1); };
 $('bNext').onclick = () => { stopPlay(); curB && selectFrame(curB.sel + 1); };
 $('bPlay').onclick = () => {
   if (playT) return stopPlay();
-  if (!curB) return; if (curB.sel >= curB.own.length - 1) selectFrame(0);
+  if (!curB) return; stopSwing(); if (curB.sel >= curB.own.length - 1) selectFrame(0);
   $('bPlay').innerHTML = '&#10073;&#10073; Pause';
   playT = setInterval(() => { if (curB.sel >= curB.own.length - 1) stopPlay(); else selectFrame(curB.sel + 1); }, Math.max(40, 2400 / curB.own.length));
 };
@@ -1050,14 +1057,20 @@ $('bSaveOne').onclick = () => { if (curB) saveFiles(burstFiles(curB)); };
 $('bSaveAll').onclick = () => saveFiles(bursts.flatMap(burstFiles));
 
 // ===================================================================== swing of a burst (attitude from the board, firmware 5)
-const SW_BEFORE = 800, SW_AFTER = 300;                   // ms of swing kept around the hit
+
 function headAt(qq, yw) {                                // racket head centre (m) for an attitude, same model as the live view
   const R = qrot(qq), d = v => rotz(yw, mv(R, v));
   const hand = PIV.map((p, i) => p + d([ARM, 0, 0])[i]), bc = d([0.15, 0, 0]);
   return hand.map((h, i) => h + bc[i]);
 }
 function swingOf(b) {
-  const sel = attHist.map(h => ({ h, t: ((h.t - b.trig_t_us) | 0) / 1000 })).filter(x => x.t >= -SW_BEFORE && x.t <= SW_AFTER);
+  // window around the hit, cut at the neighbouring hits (e.g. bouncing the ball): starts after the previous contact, ends at the next hit
+  let lo = -SET.swBefore, hi = SET.swAfter, cutLo = false, cutHi = false;
+  for (const o of bursts) { if (o === b || !o.own || !o.own.length) continue;
+    const dt = ((o.trig_t_us - b.trig_t_us) | 0) / 1000;
+    if (dt < 0) { const e = dt + o.own[o.own.length - 1].t_ms; if (e > lo) { lo = Math.min(e, -1); cutLo = true; } }
+    else if (dt > 0 && dt < hi) { hi = dt; cutHi = true; } }
+  const sel = attHist.map(h => ({ h, t: ((h.t - b.trig_t_us) | 0) / 1000 })).filter(x => x.t >= lo && x.t <= hi);
   if (sel.length < 5) return null;
   const S = { t: sel.map(x => x.t), q: sel.map(x => x.h.q), yaw: sel.map(x => x.h.yaw), g: sel.map(x => x.h.g), a: sel.map(x => x.h.a),
     gyr: sel.map(x => x.h.gyr), acc: sel.map(x => x.h.acc) };
@@ -1065,6 +1078,7 @@ function swingOf(b) {
   S.v = S.p.map((p, k) => { const a = Math.max(0, k - 1), c = Math.min(S.p.length - 1, k + 1), dt = (S.t[c] - S.t[a]) / 1000;
     return dt > 0 ? norm(S.p[c].map((x, i) => x - S.p[a][i])) / dt : 0; });
   let ih = 0; S.t.forEach((t, k) => { if (Math.abs(t) < Math.abs(S.t[ih])) ih = k; }); S.hit = ih;
+  Object.assign(S, { lo, hi, cutLo, cutHi });
   S.peakG = Math.max(...S.g); S.peakV = Math.max(...S.v);
   return S;
 }
@@ -1088,19 +1102,29 @@ function setSwT(t, fromPlay) {
   }
   drawSwing();
 }
-function stopSwing() { if (swPlayId) { cancelAnimationFrame(swPlayId); swPlayId = null; } $('bSwPlay').innerHTML = '&#9654; Swing'; }
+let swK = -1, swAcc = 0;                                // index of the burst frame being shown during playback (-1 = outside the contact)
+function stopSwing() { if (swPlayId) { cancelAnimationFrame(swPlayId); swPlayId = null; } $('bSwPlay').innerHTML = '&#9654; Swing + hit'; }
 function swingStep(now) {
   const dt = Math.min(50, now - swLast); swLast = now;
-  const [, t1] = swRange();
-  setSwT(swT + dt * (+$('sSwSpeed').value || 0.25), true);
-  if (swT >= t1) { stopSwing(); return; }
+  const b = curB, [, t1] = swRange(), n = b.own.length, f0 = b.own[0].t_ms, f1 = b.own[n - 1].t_ms;
+  const per = Math.max(60, 2400 / n);                    // ms of screen time per burst frame, as the burst Play button
+  if (swK >= 0) {                                         // in contact: step the burst frames, the racket follows
+    swAcc += dt;
+    while (swAcc >= per && swK >= 0) { swAcc -= per; swK++;
+      if (swK >= n) { swK = -1; setSwT(f1 + 0.01); } else { selectFrame(swK, true); setSwT(b.own[swK].t_ms); } }
+  } else {
+    const next = swT + dt * (+$('sSwSpeed').value || 0.25);
+    if (swT < f0 && next >= f0) { swK = 0; swAcc = 0; selectFrame(0, true); setSwT(f0); }
+    else setSwT(next, true);
+  }
+  if (swT >= t1 && swK < 0) { stopSwing(); return; }
   swPlayId = requestAnimationFrame(swingStep);
 }
 $('bSwPlay').onclick = () => {
   if (swPlayId) { stopSwing(); swPaused = true; return; }
   const [t0, t1] = swRange(); if (t1 <= t0) return;
-  if (!swPaused || swT >= t1 - 1) setSwT(t0);           // a new play starts at the beginning of the swing
-  swPaused = false;
+  if (!swPaused || swT >= t1 - 1) { setSwT(t0); swK = -1; }   // a new play starts at the beginning of the swing
+  swPaused = false; stopPlay();
   $('bSwPlay').innerHTML = '&#10073;&#10073; Pause'; swLast = performance.now(); swPlayId = requestAnimationFrame(swingStep);
 };
 $('rSw').addEventListener('input', e => { stopSwing(); swPaused = true; const [t0, t1] = swRange(); setSwT(t0 + (+e.target.value) / 1000 * (t1 - t0), true); });
@@ -1165,7 +1189,7 @@ function drawSwing() {
   const curve = (X, ts, ys, ymax, T, B, col) => { g.strokeStyle = col; g.lineWidth = 1.4 * d; g.beginPath();
     ts.forEach((t, k) => { const x = X(t), y = B - Math.min(1, ys[k] / ymax) * (B - T); k ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); };
   const T1 = QB.y + 34 * d, B1 = mid - 22 * d;
-  const X1 = axes(T1, B1, -SW_BEFORE, SW_AFTER, ['Whole swing (attitude, ~104/s)', [['angular speed |w|', '#2563eb'], ['head speed', '#e8590c']]]);
+  const X1 = axes(T1, B1, S ? Math.round(S.lo) : -SET.swBefore, S ? Math.round(S.hi) : SET.swAfter, ['Whole swing (attitude, ~104/s)', [['angular speed |w|', '#2563eb'], ['head speed', '#e8590c']]]);
   if (S) {
     const gm = Math.max(100, S.peakG) * 1.08, vm = Math.max(1, S.peakV) * 1.08;
     curve(X1, S.t, S.g, gm, T1, B1, '#2563eb'); curve(X1, S.t, S.v, vm, T1, B1, '#e8590c');
@@ -1187,7 +1211,7 @@ function drawSwing() {
     g.fillText(`${amax.toFixed(1)} g`, L - 4 * d, T2 + 9 * d); g.fillText(`${Math.round(gmax)}`, L - 4 * d, T2 + 21 * d);
   } else { g.fillStyle = '#9ca3af'; g.textAlign = 'left'; g.font = `${11 * d}px system-ui`; g.fillText('no raw IMU in this burst', L + 8 * d, T2 + 18 * d); }
   const at = S ? S.hit : -1;
-  $('swInfo').textContent = S ? `swing: peak ${S.peakG.toFixed(0)} dps, head ${S.v[at].toFixed(1)} m/s at the hit (peak ${S.peakV.toFixed(1)} m/s; forearm model, rough)` +
+  $('swInfo').textContent = S ? (S.cutLo || S.cutHi ? `[cut at ${[S.cutLo ? 'the previous hit' : '', S.cutHi ? 'the next hit' : ''].filter(Boolean).join(' and ')}] ` : '') + `swing: peak ${S.peakG.toFixed(0)} dps, head ${S.v[at].toFixed(1)} m/s at the hit (peak ${S.peakV.toFixed(1)} m/s; forearm model, rough)` +
     (b.imu ? ` | hit: peak |a| ${Math.max(...b.imu.acc.map(norm)).toFixed(1)} g` : '') : (b.imu ? `hit: peak |a| ${Math.max(...b.imu.acc.map(norm)).toFixed(1)} g, |w| ${Math.max(...b.imu.gyr.map(norm)).toFixed(0)} dps` : '');
 }
 
@@ -1223,7 +1247,9 @@ bind('nPre', 'pre', v => cmd('P' + v)); bind('nPost', 'post', v => cmd('Q' + v))
 bind('cBon', 'bon', v => cmd(v ? 'M1' : 'M0'));
 bind('cTwo', 'two', v => { cmd(v ? 'K2' : 'K1'); $('segFace').style.display = v ? '' : 'none'; if (!v) setShown(0); });
 bind('sWord', 'word', () => wantEngine(true));
-bind('nSwing', 'swing'); bind('tName', 'name');
+bind('nSwing', 'swing');
+const reSwing = () => { bursts.forEach(o => { o.swing = swingOf(o) || o.swing; }); if (curB) { stopSwing(); setSwT(0); } };
+bind('nSwB', 'swBefore', reSwing); bind('nSwA', 'swAfter', reSwing); bind('tName', 'name');
 $('sEvents').value = S.events ? '1' : '0';
 $('sEvents').onchange = () => { S.events = $('sEvents').value === '1'; saveS(); cmd(S.events ? 'U1' : 'U0'); };
 bind('nDead', 'deadband', v => cmd('D' + v)); bind('nLive', 'live', v => cmd('R' + v));
