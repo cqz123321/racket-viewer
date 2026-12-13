@@ -163,6 +163,12 @@
           </div>
           <div class="info" id="frInfo">Click the curve, drag the slider or press Play to step through the frames.</div>
           <canvas id="cSwing"></canvas>
+          <div class="slider">
+            <button class="small" id="bSwPlay" disabled>&#9654; Swing</button>
+            <input type="range" id="rSw" min="0" max="1000" value="0" disabled>
+            <select id="sSwSpeed" class="small" style="font:inherit;font-size:12.5px;padding:3px 4px;border:1px solid var(--line);border-radius:6px;background:#fff">
+              <option value="1">1x</option><option value="0.5">1/2</option><option value="0.25" selected>1/4</option><option value="0.1">1/10</option></select>
+          </div>
           <div class="info" id="swInfo">&nbsp;</div>
         </div>
       </div>
@@ -215,6 +221,10 @@
       <div class="row checks" id="skinOpts"><label><input type="checkbox" id="cBorders"> Cell borders</label><label><input type="checkbox" id="cMirror"> Mirror (back face)</label>
         <label><input type="checkbox" id="cRR"> Reverse rows</label><label><input type="checkbox" id="cRC"> Reverse columns</label></div>
       <div class="row checks" id="rawOpts"><label><input type="checkbox" id="cFlip"> Flip L/R</label><label><input type="checkbox" id="cVflip"> Flip U/D</label><label><input type="checkbox" id="cTrans"> Swap</label></div>
+      <div class="row"><label>Ignore cells below (counts)</label><input type="number" id="nNoise" min="0" max="500" step="5"></div>
+      <div class="row"><label>Contact needs total above</label><input type="number" id="nTouch" min="0" max="20000" step="50"></div>
+      <div class="small">Both are after the resting level is subtracted. Raise "ignore" if the skin flickers when nothing touches it;
+        raise "contact" if the blue ring appears on its own. Press "Resting level" again after the skin has settled.</div>
       <div class="row"><label><input type="checkbox" id="cAuto"> Auto colour max</label><input type="number" id="nVmax" min="10" max="4095" step="10"></div>
       <div class="row"><label>Colour map</label><select id="sCmap"></select></div>
       <div class="row"><label>Live view (frames/s)</label><input type="number" id="nLive" min="5" max="60" step="5"></div>
@@ -251,7 +261,7 @@ const $ = id => document.getElementById(id);
 // ===================================================================== settings (kept in the browser)
 const DEF = { v: 5, skin: 'goldfinger256c', cmap: 'grey-red', vmax: 300, auto: true, borders: true, mirror: false, rr: false, rc: false,
   flip: false, vflip: false, trans: false, trig: 600, end: 300, pre: 5, post: 3, maxf: 0, bon: true, two: false,
-  word: 'W3', swing: 400, name: 'RACKET', events: true, deadband: 2, live: 30, raw: 2 };
+  word: 'W3', swing: 400, noise: 20, touch: 250, name: 'RACKET', events: true, deadband: 2, live: 30, raw: 2 };
 const S = Object.assign({}, DEF);
 try { Object.assign(S, JSON.parse(localStorage.getItem('racketWeb3') || '{}')); } catch (e) {}
 if (!(S.v >= 5)) { S.v = 5; S.cmap = 'grey-red'; }        // light colours: a skin at rest is light grey
@@ -487,7 +497,7 @@ function fitCanvas(c) {
 // Every pad sits between two row strips and on one column (1.9 mm pitch). On a plain skin each pad belongs
 // to one 16 x 16 cell (row wire, column wire); a pad between two row groups is read by both and shows their mean.
 // On the folded skin only the pads of the located contact are lit (one contact assumed).
-const NOISE = 12, TOUCH = 150;
+// a cell counts only above S.noise (after the resting level); a contact needs the summed signal above S.touch
 const GEO = {};
 function geo(key) {
   const id = key + (S.mirror ? ':m' : '');
@@ -523,7 +533,7 @@ function wiresOf(f, b) {
   const w = new Float32Array(256);
   for (let r = 0; r < 16; r++) for (let c = 0; c < 16; c++) {
     const k = (S.rr ? 15 - r : r) * 16 + (S.rc ? 15 - c : c);
-    const v = f[k] - (b ? b[k] : 0); w[r * 16 + c] = v > NOISE ? v : 0;
+    const v = f[k] - (b ? b[k] : 0); w[r * 16 + c] = v > S.noise ? v : 0;
   }
   return w;
 }
@@ -551,7 +561,7 @@ function locate(sk, w, hint) {
   const sx = S.mirror ? -1 : 1;
   if (!sk.encoded) {
     let x = 0, y = 0; for (let k = 0; k < 16; k++) { x += ec[k] * sk.cell_x[k]; y += er[k] * sk.cell_y[k]; }
-    return { ok: force > TOUCH, x: sx * x / force, y: y / force, force, match: 1 };
+    return { ok: force > S.touch, x: sx * x / force, y: y / force, force, match: 1 };
   }
   let hr = null, hc = null;
   if (hint) { hr = argmin(sk.row_y, hint[1]); hc = argmin(sk.col_x, sx * hint[0]); }
@@ -561,7 +571,7 @@ function locate(sk, w, hint) {
   for (let i = R.i; i < R.i + R.L; i++) { const v = er[sk.row_wire[i]]; wrs += v; ys += v * sk.row_y[i]; }
   for (let i = C.i; i < C.i + C.L; i++) { const v = ec[sk.col_wire[i]]; wcs += v; xs += v * sk.col_x[i]; }
   const match = Math.min(R.match, C.match);
-  return { ok: match >= 0.5 && force > TOUCH, x: sx * xs / wcs, y: ys / wrs, force, match, R, C, oneCol: C.L === 1 };
+  return { ok: match >= 0.5 && force > S.touch, x: sx * xs / wcs, y: ys / wrs, force, match, R, C, oneCol: C.L === 1 };
 }
 function padValues(G, w, hit) {                         // value of every pad
   const v = new Float32Array(G.n);
@@ -921,10 +931,12 @@ function addBurst(b) {
   ['bSaveOne', 'bSaveAll', 'bPrev', 'bNext', 'bPlay', 'rFrame'].forEach(id => $(id).disabled = false);
 }
 function pick(b) {
+  stopSwing(); swPaused = false; swT = 0; ['bSwPlay', 'rSw'].forEach(id => $(id).disabled = !b.swing);
   curB = b; bursts.forEach(x => x.el.className = x === b ? 'sel' : '');
   $('rFrame').max = b.own.length - 1;
   let mi = 0; b.force.forEach((v, i) => { if (v > b.force[mi]) mi = i; });
   selectFrame(mi);
+  setSwT(0);
 }
 function selectFrame(k) {
   if (!curB) return;
@@ -1056,6 +1068,42 @@ function swingOf(b) {
   S.peakG = Math.max(...S.g); S.peakV = Math.max(...S.v);
   return S;
 }
+let swT = 0, swPlayId = null, swLast = 0, swPaused = false;               // swing cursor (ms from the hit) and playback
+function swingAt(S, t) {                                 // attitude at time t: blend the two nearest samples
+  const n = S.t.length; if (t <= S.t[0]) return { q: S.q[0], yaw: S.yaw[0] }; if (t >= S.t[n - 1]) return { q: S.q[n - 1], yaw: S.yaw[n - 1] };
+  let k = 0; while (k < n - 2 && S.t[k + 1] < t) k++;
+  const f = (t - S.t[k]) / ((S.t[k + 1] - S.t[k]) || 1), a = S.q[k], b0 = S.q[k + 1];
+  const sg = a[0] * b0[0] + a[1] * b0[1] + a[2] * b0[2] + a[3] * b0[3] < 0 ? -1 : 1;
+  const q2 = a.map((x, i) => x * (1 - f) + sg * b0[i] * f), m = norm(q2);
+  return { q: q2.map(x => x / m), yaw: S.yaw[k] };
+}
+function swRange() { const S = curB && curB.swing; return S ? [S.t[0], S.t[S.t.length - 1]] : [0, 0]; }
+function setSwT(t, fromPlay) {
+  const [t0, t1] = swRange(); swT = Math.max(t0, Math.min(t1, t));
+  $('rSw').value = t1 > t0 ? Math.round((swT - t0) / (t1 - t0) * 1000) : 0;
+  const b = curB;                                        // while the racket is in contact, show that frame of the burst
+  if (fromPlay && b && b.own.length && swT >= b.own[0].t_ms && swT <= b.own[b.own.length - 1].t_ms) {
+    let best = 0; b.own.forEach((f, k) => { if (Math.abs(f.t_ms - swT) < Math.abs(b.own[best].t_ms - swT)) best = k; });
+    if (best !== b.sel) { b.sel = best; $('rFrame').value = best; drawBurst(); }
+  }
+  drawSwing();
+}
+function stopSwing() { if (swPlayId) { cancelAnimationFrame(swPlayId); swPlayId = null; } $('bSwPlay').innerHTML = '&#9654; Swing'; }
+function swingStep(now) {
+  const dt = Math.min(50, now - swLast); swLast = now;
+  const [, t1] = swRange();
+  setSwT(swT + dt * (+$('sSwSpeed').value || 0.25), true);
+  if (swT >= t1) { stopSwing(); return; }
+  swPlayId = requestAnimationFrame(swingStep);
+}
+$('bSwPlay').onclick = () => {
+  if (swPlayId) { stopSwing(); swPaused = true; return; }
+  const [t0, t1] = swRange(); if (t1 <= t0) return;
+  if (!swPaused || swT >= t1 - 1) setSwT(t0);           // a new play starts at the beginning of the swing
+  swPaused = false;
+  $('bSwPlay').innerHTML = '&#10073;&#10073; Pause'; swLast = performance.now(); swPlayId = requestAnimationFrame(swingStep);
+};
+$('rSw').addEventListener('input', e => { stopSwing(); swPaused = true; const [t0, t1] = swRange(); setSwT(t0 + (+e.target.value) / 1000 * (t1 - t0), true); });
 function drawSwing() {
   const cv = $('cSwing'); fitCanvas(cv);
   const g = cv.getContext('2d'), W = cv.width, H = cv.height, d = DPR();
@@ -1076,22 +1124,24 @@ function drawSwing() {
     g.fillStyle = '#9ca3af'; { const [x, y] = P(PIV); g.beginPath(); g.arc(x, y, 3 * d, 0, 7); g.fill(); }
     const vmax = Math.max(1, S.peakV);
     g.lineWidth = 3 * d; g.lineCap = 'round';
-    for (let k = 1; k < S.p.length; k++) {               // path, coloured by head speed; dashed after the hit
+    const cur = swingAt(S, swT);
+    for (let k = 1; k < S.p.length; k++) {               // path coloured by head speed; faint where the racket has not been yet
       const [x0, y0] = P(S.p[k - 1]), [x1, y1] = P(S.p[k]);
-      g.strokeStyle = lutCss(0.15 + 0.85 * S.v[k] / vmax); g.globalAlpha = S.t[k] > 0 ? 0.45 : 1;
+      g.strokeStyle = lutCss(0.15 + 0.85 * S.v[k] / vmax); g.globalAlpha = S.t[k] > swT + 1e-6 ? 0.18 : (S.t[k] > 0 ? 0.55 : 1);
       g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
     }
     g.globalAlpha = 1;
-    const qh = S.q[S.hit], yh = S.yaw[S.hit], R = qrot(qh), dR = v => rotz(yh, mv(R, v));
+    { const [x, y] = P(S.p[S.hit]); g.strokeStyle = '#1d2330'; g.lineWidth = 1.2 * d; g.beginPath(); g.arc(x, y, 7 * d, 0, 7); g.stroke(); }   // where the hit was
+    const qh = cur.q, yh = cur.yaw, R = qrot(qh), dR = v => rotz(yh, mv(R, v));
     const hand = PIV.map((p, i) => p + dR([ARM, 0, 0])[i]);
     const ln = (pts, c, w) => { g.strokeStyle = c; g.lineWidth = w * d; g.beginPath(); pts.forEach((p, i) => { const [x, y] = P(p); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); };
     ln([PIV, hand], '#d1d5db', 3);
     const blade = []; for (let k = 0; k <= 40; k++) { const t = k / 40 * 2 * Math.PI, v = dR([0.15 + 0.08 * Math.sin(t), 0.075 * Math.cos(t), 0]); blade.push(hand.map((h, i) => h + v[i])); }
     g.fillStyle = 'rgba(37, 99, 235, 0.8)'; g.beginPath(); blade.forEach((p, i) => { const [x, y] = P(p); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.fill();
     ln([hand.map((h, i) => h + dR([-0.05, 0, 0])[i]), hand.map((h, i) => h + dR([0.07, 0, 0])[i])], '#92400e', 5);
-    const [hx, hy] = P(S.p[S.hit]); g.fillStyle = '#fde725'; g.strokeStyle = '#1d2330'; g.lineWidth = 1.5 * d; g.beginPath(); g.arc(hx, hy, 5 * d, 0, 7); g.fill(); g.stroke();
-    g.fillStyle = '#1d2330'; g.font = `600 ${11 * d}px system-ui`; g.textAlign = 'left'; g.fillText('Swing path, racket at the hit', 8 * d, PB.y + 16 * d);
-    g.font = `${10.5 * d}px system-ui`; g.fillStyle = '#6b7280'; g.fillText('colour = head speed, faint = after the hit', 8 * d, PB.y + 30 * d);
+    const [hx, hy] = P(headAt(qh, yh)); g.fillStyle = Math.abs(swT) < 4 ? '#fde725' : '#ffffff'; g.strokeStyle = '#1d2330'; g.lineWidth = 1.5 * d; g.beginPath(); g.arc(hx, hy, 5 * d, 0, 7); g.fill(); g.stroke();
+    g.fillStyle = '#1d2330'; g.font = `600 ${11 * d}px system-ui`; g.textAlign = 'left'; g.fillText(`Swing  ${swT >= 0 ? '+' : ''}${swT.toFixed(0)} ms` + (Math.abs(swT) < 4 ? '  HIT' : ''), 8 * d, PB.y + 16 * d);
+    g.font = `${10.5 * d}px system-ui`; g.fillStyle = '#6b7280'; g.fillText('colour = head speed, ring = where the ball was hit', 8 * d, PB.y + 30 * d);
     g.restore();
   } else {
     g.fillStyle = '#9ca3af'; g.font = `${11.5 * d}px system-ui`; g.textAlign = 'left';
@@ -1119,6 +1169,7 @@ function drawSwing() {
   if (S) {
     const gm = Math.max(100, S.peakG) * 1.08, vm = Math.max(1, S.peakV) * 1.08;
     curve(X1, S.t, S.g, gm, T1, B1, '#2563eb'); curve(X1, S.t, S.v, vm, T1, B1, '#e8590c');
+    g.save(); g.setLineDash([4 * d, 3 * d]); g.strokeStyle = '#1d2330'; g.lineWidth = d; g.beginPath(); g.moveTo(X1(swT), T1); g.lineTo(X1(swT), B1); g.stroke(); g.restore();
     g.fillStyle = '#6b7280'; g.textAlign = 'right'; g.font = `${10.5 * d}px system-ui`;
     g.fillText(Math.round(gm), L - 4 * d, T1 + 9 * d); g.fillText('0', L - 4 * d, B1);
   }
@@ -1165,6 +1216,7 @@ bind('sCmap', 'cmap', v => { lut = makeLut(v); redrawAll(); });
 bind('cBorders', 'borders', redrawAll); bind('cMirror', 'mirror', () => { hint = null; redrawAll(); });
 bind('cRR', 'rr', () => { hint = null; redrawAll(); }); bind('cRC', 'rc', () => { hint = null; redrawAll(); });
 bind('cFlip', 'flip', redrawAll); bind('cVflip', 'vflip', redrawAll); bind('cTrans', 'trans', redrawAll);
+bind('nNoise', 'noise', () => { hint = null; redrawAll(); }); bind('nTouch', 'touch', () => { hint = null; redrawAll(); });
 bind('cAuto', 'auto'); bind('nVmax', 'vmax');
 bind('nTrig', 'trig', v => cmd('T' + v)); bind('nEnd', 'end', v => cmd('E' + v));
 bind('nPre', 'pre', v => cmd('P' + v)); bind('nPost', 'post', v => cmd('Q' + v)); bind('nMax', 'maxf', v => cmd('L' + v));
